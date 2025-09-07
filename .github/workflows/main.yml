@@ -1,0 +1,88 @@
+name: Windows - Tailscale RDP
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-rdp-tailscale:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Setup User & Enable RDP
+        run: |
+          net user galih Ganjar_112 /add
+          net localgroup administrators galih /add
+          net accounts /maxpwage:unlimited
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-LocalUser -Name "galih" -PasswordNeverExpires 1
+          Enable-LocalUser -Name "galih"
+          Write-Host "=== User galih dengan password Ganjar_112 berhasil dibuat dan masuk group administrator ==="
+
+      - name: Install Tailscale
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i "$installerPath" /qn /norestart" -Wait
+          Remove-Item $installerPath -Force
+        shell: powershell
+
+      - name: Establish Tailscale Connection
+        run: |
+          # Koneksikan Tailscale
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey "${{ secrets.TS_AUTHKEY }}" --accept-routes --reset
+      
+          # Loop tunggu sampai dapet IP Tailscale
+          $tsIP = $null
+          $retries = 0
+          while (-not $tsIP -and $retries -lt 12) {
+            $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+            Start-Sleep -Seconds 5
+            $retries++
+          }
+      
+          if (-not $tsIP) {
+            Write-Error "Tailscale IP not assigned, gagal konek ke Tailnet!"
+            exit 1
+          }
+      
+          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+        shell: powershell
+
+      - name: Show RDP Credentials
+        run: |
+          Write-Host "==============================="
+          Write-Host "RDP Username   : galih"
+          Write-Host "RDP Password   : Ganjar_112"
+          Write-Host "Tailscale IP   : ${{ env.TAILSCALE_IP }}"
+          Write-Host "Port           : 3389 (default RDP via Tailscale)"
+          Write-Host "==============================="
+
+      - name: System Info (Cek Spesifikasi Runner)
+        run: |
+          systeminfo
+          Get-ComputerInfo | Select-Object CsName, OsName, OsVersion, CsNumberOfLogicalProcessors, CsTotalPhysicalMemory | Format-List
+          Write-Host "=== Pastikan spek sesuai kebutuhan kamu ==="
+        shell: powershell
+
+      - name: Keep Alive (Agar tidak auto-close)
+        run: |
+          Write-Host "Menjaga sesi tetap aktif selama 6 jam maksimal (workflow GitHub runner)."
+          for ($i=1; $i -le 108; $i++) {
+            Write-Host "Masih aktif... $i"
+            Start-Sleep -Seconds 200
+          }
+        shell: powershell
+
+      - name: Cleanup (Opsional)
+        if: always()
+        run: |
+          Get-Process tailscale* | Stop-Process -Force
+          Write-Host "Tailscale service dihentikan. Workflow selesai."
+        shell: powershell
